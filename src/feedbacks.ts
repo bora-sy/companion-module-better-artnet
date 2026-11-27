@@ -8,6 +8,10 @@ export type FeedbacksSchema = {
 		type: 'value'
 		options: { channel: number }
 	}
+	anim_playing: {
+		type: 'boolean'
+		options: { name: string }
+	}
 }
 
 export function GetFeedbackDefinitions(self: ModuleInstance): CompanionFeedbackDefinitions<FeedbacksSchema> {
@@ -33,6 +37,29 @@ export function GetFeedbackDefinitions(self: ModuleInstance): CompanionFeedbackD
 				const value = self.data[feedback.options.channel - 1]
 				// Report the value as it is sent
 				return value === undefined ? null : toDmxValue(value)
+			},
+		},
+		anim_playing: {
+			name: 'Animation playing',
+			description: 'Whether an animation or fade is running, optionally only for an animation with the given name',
+			type: 'boolean',
+			defaultStyle: {
+				bgcolor: 0x00cc00,
+				color: 0x000000,
+			},
+			options: [
+				{
+					type: 'textinput',
+					label: 'Name (leave empty for any animation)',
+					id: 'name',
+					default: '',
+					useVariables: true,
+				},
+			],
+			callback: (feedback) => {
+				const state = self.engine.state
+				const name = String(feedback.options.name ?? '').trim()
+				return state.playing && (name === '' || state.name === name)
 			},
 		},
 	}

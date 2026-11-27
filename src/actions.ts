@@ -2,12 +2,14 @@ import type { CompanionActionDefinitions, CompanionInputFieldNumber } from '@com
 import type ModuleInstance from './main.js'
 import { MAX_CHANNEL, MAX_VALUE } from './constants.js'
 import { toDmxValue } from './artnet.js'
+import { buildAnimation, type LoopMode } from './animation.js'
 
 export type ActionsSchema = {
 	set: { options: { channel: number; value: number; duration: number } }
 	set_complex: { options: { params: string; duration: number } }
 	set_consecutive: { options: { start: number; values: string; duration: number } }
 	offset: { options: { channel: number; value: number; duration: number } }
+	animated_complex: { options: { steps: string; name: string; loop: LoopMode; loop_count: number } }
 }
 
 /** Convert a value to a number, falling back to 0 when it is not a valid number */
@@ -225,6 +227,72 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 				const newval = toDmxValue(self.data[channel] + Number(action.options.value)) // clamp to range
 
 				fadeChannels(self, [[channel, isNaN(newval) ? 0 : newval]], toNumber(action.options.duration))
+			},
+		},
+		animated_complex: {
+			name: 'Play Animation',
+			description: 'Play a sequence of steps. This stops any animation or fade which is already running',
+			options: [
+				{
+					type: 'textinput',
+					label: 'Steps (JSON)',
+					id: 'steps',
+					tooltip:
+						'A JSON array of steps. "v" maps channel numbers to values, "f" is the fade time (ms) and "w" is the time until the next step starts (ms)',
+					description: 'eg [{"v": {"1": 255, "5": 255}, "f": 200, "w": 80}, {"v": {"1": 0}, "f": 400, "w": 0}]',
+					default: '[{"v": {"1": 255}, "f": 500, "w": 500}, {"v": {"1": 0}, "f": 500, "w": 500}]',
+					useVariables: true,
+					multiline: true,
+				},
+				{
+					type: 'textinput',
+					label: 'Name (optional)',
+					id: 'name',
+					tooltip: 'Shown in the anim_name variable, and can be matched by the "Animation playing" feedback',
+					default: '',
+					useVariables: true,
+				},
+				{
+					type: 'dropdown',
+					label: 'Loop',
+					id: 'loop',
+					default: 'none',
+					choices: [
+						{ id: 'none', label: 'No loop' },
+						{ id: 'infinite', label: 'Loop forever' },
+						{ id: 'count', label: 'Loop a number of times' },
+					],
+					disableAutoExpression: true,
+				},
+				{
+					type: 'number',
+					label: 'Number of plays',
+					id: 'loop_count',
+					tooltip: 'The total number of times to play the steps',
+					default: 2,
+					min: 1,
+					max: Number.MAX_SAFE_INTEGER,
+					step: 1,
+					asInteger: true,
+					isVisibleExpression: `$(options:loop) == 'count'`,
+				},
+			],
+			callback: (action) => {
+				// Variables in these textinput fields are parsed by Companion before the callback is called
+				const result = buildAnimation(
+					String(action.options.steps ?? ''),
+					String(action.options.name ?? '').trim(),
+					action.options.loop,
+					toNumber(action.options.loop_count),
+				)
+				if (!result.ok) {
+					// Never play part of an invalid animation
+					self.reportError(`Invalid steps in the "Play Animation" action: ${result.error}`)
+					return
+				}
+
+				self.clearError()
+				self.engine.play(result.value)
 			},
 		},
 	}

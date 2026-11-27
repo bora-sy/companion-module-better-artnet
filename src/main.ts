@@ -6,13 +6,14 @@ import { MAX_CHANNEL, TIMER_SLOW_DEFAULT, TIMER_FAST_DEFAULT } from './constants
 import { GetActionDefinitions, type ActionsSchema } from './actions.js'
 import { GetConfigFields, type ModuleConfig } from './config.js'
 import { GetFeedbackDefinitions, type FeedbacksSchema } from './feedbacks.js'
+import { GetStateVariables, GetVariableDefinitions, type VariablesSchema } from './variables.js'
 
 export type ModuleSchema = {
 	config: ModuleConfig
 	secrets: undefined
 	actions: ActionsSchema
 	feedbacks: FeedbacksSchema
-	variables: Record<string, never>
+	variables: VariablesSchema
 }
 
 export { UpgradeScripts }
@@ -39,11 +40,17 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> {
 				this.doSend()
 				if (changed) this.checkFeedbacks('channel_value')
 			},
+			onStateChange: (state) => {
+				this.setVariableValues(GetStateVariables(state))
+				this.checkFeedbacks('anim_playing')
+			},
 		})
 		this.engine.start()
 
 		this.setActionDefinitions(GetActionDefinitions(this))
 		this.setFeedbackDefinitions(GetFeedbackDefinitions(this))
+		this.setVariableDefinitions(GetVariableDefinitions())
+		this.setVariableValues({ ...GetStateVariables(this.engine.state), last_error: '' })
 
 		await this.configUpdated(config)
 	}
@@ -99,6 +106,18 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> {
 			this.#client.close()
 			this.#client = undefined
 		}
+	}
+
+	/**
+	 * Log an animation error and show it in the last_error variable
+	 */
+	reportError(message: string): void {
+		this.log('error', message)
+		this.setVariableValues({ last_error: message })
+	}
+
+	clearError(): void {
+		this.setVariableValues({ last_error: '' })
 	}
 
 	doSend(): void {
