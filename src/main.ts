@@ -7,6 +7,7 @@ import { GetActionDefinitions, type ActionsSchema } from './actions.js'
 import { GetConfigFields, type ModuleConfig } from './config.js'
 import { GetFeedbackDefinitions, type FeedbacksSchema } from './feedbacks.js'
 import { GetStateVariables, GetVariableDefinitions, type VariablesSchema } from './variables.js'
+import { parseChannelValues } from './animation.js'
 
 export type ModuleSchema = {
 	config: ModuleConfig
@@ -67,6 +68,10 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> {
 		this.config = config
 
 		this.engine.setTiming(this.#tickMs(), this.#keepaliveMs())
+
+		// Report a bad panic state now, rather than only when it is needed
+		const panic = parseChannelValues(this.config.panic_state ?? '')
+		if (!panic.ok) this.reportError(`Invalid panic state in the connection config: ${panic.error}`)
 
 		// Close current client
 		if (this.#client !== undefined) {

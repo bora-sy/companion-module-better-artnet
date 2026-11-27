@@ -2,7 +2,7 @@ import type { CompanionActionDefinitions, CompanionInputFieldNumber } from '@com
 import type ModuleInstance from './main.js'
 import { MAX_CHANNEL, MAX_VALUE } from './constants.js'
 import { toDmxValue } from './artnet.js'
-import { buildAnimation, type LoopMode } from './animation.js'
+import { buildAnimation, parseChannelValues, type LoopMode } from './animation.js'
 
 export type ActionsSchema = {
 	set: { options: { channel: number; value: number; duration: number } }
@@ -10,6 +10,8 @@ export type ActionsSchema = {
 	set_consecutive: { options: { start: number; values: string; duration: number } }
 	offset: { options: { channel: number; value: number; duration: number } }
 	animated_complex: { options: { steps: string; name: string; loop: LoopMode; loop_count: number } }
+	stop: { options: { mode: 'freeze' | 'fade_out'; duration: number } }
+	panic: { options: Record<string, never> }
 }
 
 /** Convert a value to a number, falling back to 0 when it is not a valid number */
@@ -293,6 +295,57 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 
 				self.clearError()
 				self.engine.play(result.value)
+			},
+		},
+		stop: {
+			name: 'Stop Animation',
+			description: 'Stop the running animation and any fades',
+			options: [
+				{
+					type: 'dropdown',
+					label: 'Mode',
+					id: 'mode',
+					default: 'freeze',
+					choices: [
+						{ id: 'freeze', label: 'Freeze at the current values' },
+						{ id: 'fade_out', label: 'Fade all channels to 0' },
+					],
+					disableAutoExpression: true,
+				},
+				{
+					...durationField,
+					label: 'Fade out time (ms)',
+					default: 1000,
+					isVisibleExpression: `$(options:mode) == 'fade_out'`,
+				},
+			],
+			callback: (action) => {
+				if (action.options.mode === 'fade_out') {
+					const values = self.data.map((_value, channel) => [channel, 0] as const)
+					self.engine.play({
+						steps: [{ values, fade: toNumber(action.options.duration), wait: 0 }],
+						name: 'fade_out',
+						plays: 1,
+					})
+				} else {
+					self.engine.freeze()
+				}
+			},
+		},
+		panic: {
+			name: 'Panic',
+			description: 'Stop the running animation and instantly apply the panic state from the connection config',
+			options: [],
+			callback: () => {
+				const result = parseChannelValues(self.config.panic_state ?? '')
+				if (!result.ok) {
+					// Still stop, so that nothing keeps changing
+					self.engine.freeze()
+					self.reportError(`Invalid panic state in the connection config: ${result.error}`)
+					return
+				}
+
+				self.engine.play({ steps: [{ values: result.value, fade: 0, wait: 0 }], name: 'panic', plays: 1 })
 			},
 		},
 	}

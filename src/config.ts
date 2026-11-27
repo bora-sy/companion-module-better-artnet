@@ -6,6 +6,7 @@ export type ModuleConfig = {
 	universe: number
 	timer_slow: number
 	timer_fast: number
+	panic_state: string
 }
 
 export function GetConfigFields(): SomeCompanionConfigField[] {
@@ -39,7 +40,7 @@ export function GetConfigFields(): SomeCompanionConfigField[] {
 		{
 			type: 'number',
 			id: 'timer_slow',
-			label: `Update interval when no fades are running (ms)`,
+			label: `Keepalive interval when nothing is changing (ms)`,
 			width: 6,
 			default: TIMER_SLOW_DEFAULT,
 			min: 10,
@@ -49,12 +50,21 @@ export function GetConfigFields(): SomeCompanionConfigField[] {
 		{
 			type: 'number',
 			id: 'timer_fast',
-			label: `Update interval for fades (ms)`,
+			label: `Animation tick interval (ms, 25 = 40fps)`,
 			width: 6,
 			default: TIMER_FAST_DEFAULT,
 			min: 5,
 			max: Number.MAX_SAFE_INTEGER,
 			step: 1,
+		},
+		{
+			type: 'textinput',
+			id: 'panic_state',
+			label: 'Panic state (JSON of channel to value)',
+			tooltip: 'Applied instantly by the "Panic" action. Channels which are not listed keep their current value',
+			description: 'eg {"1": 255, "2": 255, "3": 255} for full white on the first fixture',
+			width: 12,
+			default: '{}',
 		},
 	]
 }
