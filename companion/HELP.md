@@ -55,6 +55,20 @@ Timing is measured from the start of the animation, so long animations do not dr
 
 When the animation ends, the channels keep their last values. With a loop, the steps start again once the `w` of the last step has passed, so a looping animation needs at least one step with a `w` above 0. "Number of plays" is the total number of times the steps are played.
 
+#### Loop and name in the steps
+
+The steps can also carry their own loop and name, so that whatever fills the variable decides how often the animation plays and what it is called. Wrap the array in an object:
+
+```json
+{ "name": "win_red", "loop": "count", "loop_count": 3, "steps": [{ "v": { "1": 255 }, "f": 200, "w": 400 }] }
+```
+
+- `name`: shown in `anim_name` and matched by the "Animation playing" feedback. Used when the Name option of the action is empty
+- `loop`: `"none"` (the default), `"infinite"` or `"count"`
+- `loop_count`: the total number of plays. Required when `loop` is `"count"`
+
+With the Loop option of the action set to "From the steps" (the default for new actions), this loop is used, and a plain array plays once. Choosing any other Loop option in the action overrides the loop in the steps.
+
 If the steps are invalid, nothing is played. The error is logged and shown in the `last_error` variable.
 
 #### Examples

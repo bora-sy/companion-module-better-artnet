@@ -81,11 +81,43 @@ function decode(raw: string): ParseResult<unknown> {
 	}
 }
 
-function parseStepsUncached(raw: string): ParseResult<Step[]> {
-	const decoded = decode(raw)
-	if (!decoded.ok) return decoded
+export type LoopMode = 'none' | 'infinite' | 'count'
 
-	const json = decoded.value
+/** How often to play the steps, as given in the steps text */
+export interface LoopSpec {
+	mode: LoopMode
+	/** The total number of plays, used when the mode is `count` */
+	count: number
+}
+
+/** The parsed steps text: the steps, and the loop and name when the text gives them */
+export interface ParsedSteps {
+	steps: Step[]
+	loop: LoopSpec | null
+	/** The name given in the steps text, or an empty string */
+	name: string
+}
+
+/** The wrapped form of the steps text: {"name": "win", "loop": "count", "loop_count": 3, "steps": [...]} */
+const WrappedStepsSchema = z
+	.strictObject({
+		steps: z.unknown(),
+		name: z.string({ error: 'Name must be a string' }).default(''),
+		loop: z
+			.enum(['none', 'infinite', 'count'], { error: 'Loop must be "none", "infinite" or "count"' })
+			.default('none'),
+		loop_count: z
+			.number({ error: 'Loop count must be a number' })
+			.int({ error: 'Loop count must be a whole number of at least 1' })
+			.min(1, { error: 'Loop count must be a whole number of at least 1' })
+			.optional(),
+	})
+	.refine((data) => data.loop !== 'count' || data.loop_count !== undefined, {
+		message: 'Loop count is required when the loop is "count"',
+		path: ['loop_count'],
+	})
+
+function parseStepList(json: unknown): ParseResult<Step[]> {
 	if (!Array.isArray(json)) return { ok: false, error: 'Steps must be a JSON array' }
 	if (json.length === 0) return { ok: false, error: 'Steps must contain at least one step' }
 	if (json.length > MAX_STEPS) return { ok: false, error: `Too many steps (maximum ${MAX_STEPS})` }
@@ -98,6 +130,30 @@ function parseStepsUncached(raw: string): ParseResult<Step[]> {
 	}
 
 	return { ok: true, value: steps }
+}
+
+function parseStepsUncached(raw: string): ParseResult<ParsedSteps> {
+	const decoded = decode(raw)
+	if (!decoded.ok) return decoded
+
+	const json = decoded.value
+	if (Array.isArray(json)) {
+		const steps = parseStepList(json)
+		return steps.ok ? { ok: true, value: { steps: steps.value, loop: null, name: '' } } : steps
+	}
+
+	if (typeof json !== 'object' || json === null || !('steps' in json)) {
+		return { ok: false, error: 'Steps must be a JSON array, or an object with "steps"' }
+	}
+
+	const wrapped = WrappedStepsSchema.safeParse(json)
+	if (!wrapped.success) return { ok: false, error: formatZodError(wrapped.error, 'animation') }
+
+	const steps = parseStepList(wrapped.data.steps)
+	if (!steps.ok) return steps
+
+	const loop: LoopSpec = { mode: wrapped.data.loop, count: wrapped.data.loop_count ?? 1 }
+	return { ok: true, value: { steps: steps.value, loop, name: wrapped.data.name.trim() } }
 }
 
 /**
@@ -134,25 +190,44 @@ export class ParseCache<T> {
 	}
 }
 
-const stepsCache = new ParseCache<ParseResult<Step[]>>(64)
+const stepsCache = new ParseCache<ParseResult<ParsedSteps>>(64)
 
 /**
- * Parse and validate the steps of an animation. Results are cached by the raw string
+ * Parse and validate the steps text of an animation: either an array of steps,
+ * or an object with the steps, a loop and a name. Results are cached by the raw string
  */
-export function parseSteps(raw: string): ParseResult<Step[]> {
+export function parseSteps(raw: string): ParseResult<ParsedSteps> {
 	return stepsCache.getOrCompute(raw, parseStepsUncached)
 }
 
-export type LoopMode = 'none' | 'infinite' | 'count'
+/** The loop option of the action: a loop mode, or `steps` to use the loop given in the steps text */
+export type LoopOption = LoopMode | 'steps'
 
 /**
  * Build a full animation from the action options
+ * @param name the name from the action. When empty, the name given in the steps text is used
+ * @param loopOption the loop mode. `steps` uses the loop given in the steps text, or plays once when it gives none
  * @param loopCount the total number of times to play, when the loop mode is `count`
  */
-export function buildAnimation(raw: string, name: string, loop: LoopMode, loopCount: number): ParseResult<Animation> {
-	const steps = parseSteps(raw)
-	if (!steps.ok) return steps
+export function buildAnimation(
+	raw: string,
+	name: string,
+	loopOption: LoopOption,
+	loopCount: number,
+): ParseResult<Animation> {
+	const parsed = parseSteps(raw)
+	if (!parsed.ok) return parsed
 
+	let loop: LoopMode
+	if (loopOption === 'steps') {
+		loop = parsed.value.loop?.mode ?? 'none'
+		loopCount = parsed.value.loop?.count ?? 1
+	} else {
+		loop = loopOption
+	}
+
+	const steps = parsed.value.steps
+	name = name || parsed.value.name
 	let plays = 1
 	if (loop === 'infinite') {
 		plays = Infinity
@@ -163,11 +238,11 @@ export function buildAnimation(raw: string, name: string, loop: LoopMode, loopCo
 		plays = loopCount
 	}
 
-	if (plays > 1 && steps.value.every((step) => step.wait === 0)) {
+	if (plays > 1 && steps.every((step) => step.wait === 0)) {
 		return { ok: false, error: 'A looping animation needs at least one step with a wait time ("w") above 0' }
 	}
 
-	return { ok: true, value: { steps: steps.value, name, plays } }
+	return { ok: true, value: { steps, name, plays } }
 }
 
 const channelValuesCache = new ParseCache<ParseResult<Array<[number, number]>>>(8)

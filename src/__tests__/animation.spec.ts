@@ -12,23 +12,27 @@ describe('parseSteps', () => {
 		const result = parseSteps('[{"v": {"1": 255, "5": 128}, "f": 200, "w": 80}, {"v": {"512": 0}, "f": 0, "w": 0}]')
 		expect(result).toEqual({
 			ok: true,
-			value: [
-				{
-					values: [
-						[0, 255],
-						[4, 128],
-					],
-					fade: 200,
-					wait: 80,
-				},
-				{ values: [[511, 0]], fade: 0, wait: 0 },
-			],
+			value: {
+				steps: [
+					{
+						values: [
+							[0, 255],
+							[4, 128],
+						],
+						fade: 200,
+						wait: 80,
+					},
+					{ values: [[511, 0]], fade: 0, wait: 0 },
+				],
+				loop: null,
+				name: '',
+			},
 		})
 	})
 
 	it('defaults the fade and wait to 0', () => {
 		const result = parseSteps('[{"v": {"1": 10}}]')
-		expect(result.ok && result.value[0]).toEqual({ values: [[0, 10]], fade: 0, wait: 0 })
+		expect(result.ok && result.value.steps[0]).toEqual({ values: [[0, 10]], fade: 0, wait: 0 })
 	})
 
 	it('allows surrounding whitespace and newlines', () => {
@@ -48,8 +52,41 @@ describe('parseSteps', () => {
 		expectError(parseSteps('   '), /No steps/)
 	})
 
+	it('parses steps wrapped with a loop', () => {
+		const counted = parseSteps('{"loop": "count", "loop_count": 3, "steps": [{"v": {"1": 1}, "w": 10}]}')
+		expect(counted).toEqual({
+			ok: true,
+			value: { steps: [{ values: [[0, 1]], fade: 0, wait: 10 }], loop: { mode: 'count', count: 3 }, name: '' },
+		})
+
+		const named = parseSteps('{"name": " Kırmızı kazandı ", "steps": [{"v": {"1": 1}}]}')
+		expect(named.ok && named.value.name).toBe('Kırmızı kazandı')
+
+		const infinite = parseSteps('{"loop": "infinite", "steps": [{"v": {"1": 1}, "w": 10}]}')
+		expect(infinite.ok && infinite.value.loop).toEqual({ mode: 'infinite', count: 1 })
+
+		const noLoop = parseSteps('{"steps": [{"v": {"1": 1}}]}')
+		expect(noLoop.ok && noLoop.value.loop).toEqual({ mode: 'none', count: 1 })
+	})
+
+	it('rejects an invalid wrapped loop', () => {
+		expectError(parseSteps('{"loop": "sometimes", "steps": [{"v": {"1": 1}}]}'), /^animation\.loop: Loop must be/)
+		expectError(parseSteps('{"loop": "count", "steps": [{"v": {"1": 1}}]}'), /^animation\.loop_count: .*required/)
+		expectError(parseSteps('{"loop": "count", "loop_count": 0, "steps": [{"v": {"1": 1}}]}'), /loop_count/)
+		expectError(parseSteps('{"loop": "count", "loop_count": 2.5, "steps": [{"v": {"1": 1}}]}'), /loop_count/)
+		expectError(parseSteps('{"steps": [{"v": {"1": 1}}], "speed": 2}'), /^animation/)
+		expectError(parseSteps('{"steps": [{"v": {"1": 1}}], "name": 5}'), /^animation\.name: Name must be a string/)
+	})
+
+	it('validates the steps inside the wrapped form', () => {
+		expectError(parseSteps('{"steps": {"v": {"1": 1}}}'), /must be a JSON array/)
+		expectError(parseSteps('{"steps": []}'), /at least one step/)
+		expectError(parseSteps('{"steps": [{"v": {"1": 999}}]}'), /^step\[0\]\.v/)
+	})
+
 	it('rejects anything other than a non-empty array', () => {
-		expectError(parseSteps('{"v": {"1": 1}}'), /must be a JSON array/)
+		expectError(parseSteps('{"v": {"1": 1}}'), /must be a JSON array, or an object with "steps"/)
+		expectError(parseSteps('5'), /must be a JSON array/)
 		expectError(parseSteps('[]'), /at least one step/)
 	})
 
@@ -114,6 +151,49 @@ describe('buildAnimation', () => {
 
 	it('passes on parse errors', () => {
 		expectError(buildAnimation('nope', '', 'none', 0), /Invalid JSON/)
+	})
+
+	describe('with the loop from the steps', () => {
+		const wrap = (loop: string) => `{${loop}"steps": ${steps}}`
+
+		it('uses the loop given in the steps text', () => {
+			const counted = buildAnimation(wrap('"loop": "count", "loop_count": 4, '), 'a', 'steps', 99)
+			expect(counted.ok && counted.value.plays).toBe(4)
+			const infinite = buildAnimation(wrap('"loop": "infinite", '), 'a', 'steps', 99)
+			expect(infinite.ok && infinite.value.plays).toBe(Infinity)
+			const none = buildAnimation(wrap('"loop": "none", '), 'a', 'steps', 99)
+			expect(none.ok && none.value.plays).toBe(1)
+		})
+
+		it('plays a plain array once', () => {
+			const result = buildAnimation(steps, 'a', 'steps', 99)
+			expect(result.ok && result.value.plays).toBe(1)
+		})
+
+		it('still requires a wait time to loop', () => {
+			expectError(
+				buildAnimation('{"loop": "infinite", "steps": [{"v": {"1": 1}, "f": 100}]}', '', 'steps', 0),
+				/wait time/,
+			)
+		})
+	})
+
+	it('uses the name from the steps when the action gives none', () => {
+		const text = `{"name": "win_red", "steps": ${steps}}`
+		const fromSteps = buildAnimation(text, '', 'steps', 0)
+		expect(fromSteps.ok && fromSteps.value.name).toBe('win_red')
+		const fromAction = buildAnimation(text, 'mine', 'steps', 0)
+		expect(fromAction.ok && fromAction.value.name).toBe('mine')
+		const plain = buildAnimation(steps, '', 'steps', 0)
+		expect(plain.ok && plain.value.name).toBe('')
+	})
+
+	it('lets a loop chosen in the action override the loop in the steps', () => {
+		const text = `{"loop": "count", "loop_count": 4, "steps": ${steps}}`
+		const none = buildAnimation(text, '', 'none', 0)
+		expect(none.ok && none.value.plays).toBe(1)
+		const infinite = buildAnimation(text, '', 'infinite', 0)
+		expect(infinite.ok && infinite.value.plays).toBe(Infinity)
 	})
 })
 

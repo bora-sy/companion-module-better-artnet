@@ -2,14 +2,14 @@ import type { CompanionActionDefinitions, CompanionInputFieldNumber } from '@com
 import type ModuleInstance from './main.js'
 import { MAX_CHANNEL, MAX_VALUE } from './constants.js'
 import { toDmxValue } from './artnet.js'
-import { buildAnimation, parseChannelValues, type LoopMode } from './animation.js'
+import { buildAnimation, parseChannelValues, type LoopOption } from './animation.js'
 
 export type ActionsSchema = {
 	set: { options: { channel: number; value: number; duration: number } }
 	set_complex: { options: { params: string; duration: number } }
 	set_consecutive: { options: { start: number; values: string; duration: number } }
 	offset: { options: { channel: number; value: number; duration: number } }
-	animated_complex: { options: { steps: string; name: string; loop: LoopMode; loop_count: number } }
+	animated_complex: { options: { steps: string; name: string; loop: LoopOption; loop_count: number } }
 	stop: { options: { mode: 'freeze' | 'fade_out'; duration: number } }
 	panic: { options: Record<string, never> }
 }
@@ -240,7 +240,8 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 					label: 'Steps (JSON)',
 					id: 'steps',
 					tooltip:
-						'A JSON array of steps. "v" maps channel numbers to values, "f" is the fade time (ms) and "w" is the time until the next step starts (ms)',
+						'A JSON array of steps. "v" maps channel numbers to values, "f" is the fade time (ms) and "w" is the time until the next step starts (ms). ' +
+						'The array can also be wrapped with a loop: {"loop": "count", "loop_count": 3, "steps": [...]}',
 					description: 'eg [{"v": {"1": 255, "5": 255}, "f": 200, "w": 80}, {"v": {"1": 0}, "f": 400, "w": 0}]',
 					default: '[{"v": {"1": 255}, "f": 500, "w": 500}, {"v": {"1": 0}, "f": 500, "w": 500}]',
 					useVariables: true,
@@ -250,7 +251,8 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 					type: 'textinput',
 					label: 'Name (optional)',
 					id: 'name',
-					tooltip: 'Shown in the anim_name variable, and can be matched by the "Animation playing" feedback',
+					tooltip:
+						'Shown in the anim_name variable, and can be matched by the "Animation playing" feedback. When empty, the name given in the steps text ({"name": ..., "steps": [...]}) is used',
 					default: '',
 					useVariables: true,
 				},
@@ -258,8 +260,11 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 					type: 'dropdown',
 					label: 'Loop',
 					id: 'loop',
-					default: 'none',
+					tooltip:
+						'"From the steps" uses the loop given in the steps text ({"loop": ..., "steps": [...]}), and plays once when the steps are a plain array',
+					default: 'steps',
 					choices: [
+						{ id: 'steps', label: 'From the steps' },
 						{ id: 'none', label: 'No loop' },
 						{ id: 'infinite', label: 'Loop forever' },
 						{ id: 'count', label: 'Loop a number of times' },
