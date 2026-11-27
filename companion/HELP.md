@@ -11,6 +11,7 @@ The Receiver IP can be either:
 
 ### Config
 
+- Also send to: more IP addresses, separated by commas, that get exactly the same packets as the Receiver IP. Useful to watch the output on a visualiser while the lights keep running, eg `127.0.0.1` for one on the same computer. Each frame is built once and sent to every address, so a second target costs one more UDP packet per frame (about 20 KB/s at 40fps). Entries which are not an IP address are ignored with a warning
 - Keepalive interval: how often the current values are sent while nothing is changing (default 1000ms)
 - Animation tick interval: how often values are updated and sent while an animation or fade is running (default 25ms, which is 40fps)
 - Panic state: a JSON object of channel to value, applied by the Panic action, eg `{"1": 255, "2": 255, "3": 255}`. Channels which are not listed keep their current value

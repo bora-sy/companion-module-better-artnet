@@ -1,4 +1,5 @@
 import dgram from 'node:dgram'
+import { isIPv4 } from 'node:net'
 
 export const ARTNET_PORT = 6454 // 0x1936
 const ARTNET_ID = Buffer.from('Art-Net\0', 'ascii')
@@ -16,18 +17,38 @@ export function toDmxValue(value: unknown): number {
 	return Math.max(0, Math.min(255, num))
 }
 
-export type ArtNetStatusCallback = (err: Error | null) => void
+/**
+ * Called with an error when something fails, or null after each successful send.
+ * `host` is the target the send was for, or null for an error of the socket itself
+ */
+/**
+ * Parse a list of IPv4 addresses, separated by commas, semicolons or spaces
+ * @returns the valid addresses without repeats, and the entries which are not an IPv4 address
+ */
+export function parseHostList(text: string): { hosts: string[]; invalid: string[] } {
+	const hosts: string[] = []
+	const invalid: string[] = []
+	for (const part of text.split(/[\s,;]+/)) {
+		if (part === '') continue
+		if (!isIPv4(part)) invalid.push(part)
+		else if (!hosts.includes(part)) hosts.push(part)
+	}
+	return { hosts, invalid }
+}
+
+export type ArtNetStatusCallback = (host: string | null, err: Error | null) => void
 
 /**
- * A minimal Art-Net transmitter, sending ArtDmx packets for a single universe to a single address.
+ * A minimal Art-Net transmitter, sending ArtDmx packets for a single universe to one or more addresses.
+ * Each frame is built once and sent to every address from the same socket.
  *
- * The target address can be either:
+ * A target address can be either:
  *  - a unicast address of a node (the preferred mode since Art-Net II)
  *  - a broadcast address, such as 2.255.255.255, 10.255.255.255, a directed subnet broadcast (eg 192.168.1.255)
  *    or 255.255.255.255 (the Art-Net I style of transmission)
  */
 export class ArtNetClient {
-	readonly #host: string
+	readonly #hosts: readonly string[]
 	readonly #port: number
 	readonly #universe: number
 	readonly #socket: dgram.Socket
@@ -35,32 +56,32 @@ export class ArtNetClient {
 	readonly #onStatus: ArtNetStatusCallback | undefined
 
 	/**
-	 * @param host Target ip address (unicast or broadcast)
+	 * @param hosts Target ip addresses (unicast or broadcast), eg the lights and a visualiser
 	 * @param universe 15bit Port-Address (Net + Sub-Net + Universe)
-	 * @param onStatus Called with an error when something fails, or null after each successful send
+	 * @param onStatus See ArtNetStatusCallback
 	 * @param port
 	 */
-	constructor(host: string, universe: number, onStatus?: ArtNetStatusCallback, port = ARTNET_PORT) {
-		this.#host = host
+	constructor(hosts: readonly string[], universe: number, onStatus?: ArtNetStatusCallback, port = ARTNET_PORT) {
+		this.#hosts = [...new Set(hosts)]
 		this.#port = port
 		this.#universe = universe & 0x7fff
 		this.#onStatus = onStatus
 
 		this.#socket = dgram.createSocket('udp4')
-		this.#socket.on('error', (err) => this.#reportError(err))
+		this.#socket.on('error', (err) => this.#reportError(null, err))
 
 		// Bind to an ephemeral port, so that we can enable broadcast before the first send
 		this.#socket.bind(0, () => {
 			try {
 				this.#socket.setBroadcast(true)
 			} catch (e) {
-				this.#reportError(e instanceof Error ? e : new Error(String(e)))
+				this.#reportError(null, e instanceof Error ? e : new Error(String(e)))
 			}
 		})
 	}
 
-	#reportError(err: Error): void {
-		if (this.#onStatus) this.#onStatus(err)
+	#reportError(host: string | null, err: Error): void {
+		if (this.#onStatus) this.#onStatus(host, err)
 	}
 
 	/**
@@ -94,14 +115,16 @@ export class ArtNetClient {
 	}
 
 	/**
-	 * Send a frame of dmx data
+	 * Send a frame of dmx data to every target
 	 * @param data channel values
 	 */
 	send(data: ArrayLike<number>): void {
 		const buf = this.buildDmxPacket(data)
-		this.#socket.send(buf, this.#port, this.#host, (err) => {
-			if (this.#onStatus) this.#onStatus(err || null)
-		})
+		for (const host of this.#hosts) {
+			this.#socket.send(buf, this.#port, host, (err) => {
+				if (this.#onStatus) this.#onStatus(host, err || null)
+			})
+		}
 	}
 
 	close(): void {

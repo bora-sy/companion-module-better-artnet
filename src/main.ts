@@ -1,5 +1,5 @@
 import { InstanceBase, InstanceStatus, type SomeCompanionConfigField } from '@companion-module/base'
-import { ArtNetClient } from './artnet.js'
+import { ArtNetClient, parseHostList } from './artnet.js'
 import { UpgradeScripts } from './upgrades.js'
 import { Engine } from './engine.js'
 import { MAX_CHANNEL, TIMER_SLOW_DEFAULT, TIMER_FAST_DEFAULT } from './constants.js'
@@ -80,24 +80,42 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> {
 		}
 
 		if (this.config.host) {
-			let lastError: string | null = null
-			this.#client = new ArtNetClient(this.config.host, this.config.universe || 0, (err) => {
+			const extra = parseHostList(this.config.extra_hosts ?? '')
+			const hosts = [this.config.host, ...extra.hosts]
+			const warning = extra.invalid.length ? `Ignored, not an IP address: ${extra.invalid.join(', ')}` : null
+			if (warning) this.log('warn', warning)
+
+			// The current error of each target (or of the socket), so that a failing target is
+			// reported once, and the status only recovers when every target sends again
+			const errors = new Map<string, string>()
+			const showStatus = () => {
+				if (errors.size) {
+					const text = [...errors].map(([host, message]) => `${host}: ${message}`).join('; ')
+					this.updateStatus(InstanceStatus.ConnectionFailure, text)
+				} else if (warning) {
+					this.updateStatus(InstanceStatus.UnknownWarning, warning)
+				} else {
+					this.updateStatus(InstanceStatus.Ok)
+				}
+			}
+
+			this.#client = new ArtNetClient(hosts, this.config.universe || 0, (host, err) => {
+				const key = host ?? 'socket'
 				if (err) {
 					// Avoid flooding the log with the same error on every send
-					if (lastError !== err.message) {
-						lastError = err.message
-						this.log('error', `Network error: ${err.message}`)
-						this.updateStatus(InstanceStatus.ConnectionFailure, err.message)
+					if (errors.get(key) !== err.message) {
+						errors.set(key, err.message)
+						this.log('error', `Network error (${key}): ${err.message}`)
+						showStatus()
 					}
-				} else if (lastError !== null) {
-					// Sending has recovered
-					lastError = null
-					this.log('info', 'Network error cleared')
-					this.updateStatus(InstanceStatus.Ok)
+				} else if (errors.delete(key)) {
+					// Sending to this target has recovered
+					this.log('info', `Network error cleared (${key})`)
+					showStatus()
 				}
 			})
 
-			this.updateStatus(InstanceStatus.Ok)
+			showStatus()
 		} else {
 			this.updateStatus(InstanceStatus.BadConfig, 'Missing host')
 		}

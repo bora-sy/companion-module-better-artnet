@@ -3,6 +3,8 @@ import { MAX_UNIVERSE, TIMER_SLOW_DEFAULT, TIMER_FAST_DEFAULT } from './constant
 
 export type ModuleConfig = {
 	host: string
+	/** More receivers that get the same packets, separated by commas */
+	extra_hosts?: string
 	universe: number
 	timer_slow: number
 	timer_fast: number
@@ -36,6 +38,17 @@ export function GetConfigFields(): SomeCompanionConfigField[] {
 			min: 0,
 			max: MAX_UNIVERSE,
 			step: 1,
+		},
+		{
+			type: 'textinput',
+			id: 'extra_hosts',
+			label: 'Also send to (optional)',
+			tooltip:
+				'More IP addresses that get exactly the same packets, separated by commas. Each frame is built once and sent to every address',
+			description:
+				'eg 127.0.0.1 for a visualiser on this computer (such as the FTC Auto DMX simulator), while the lights keep the Receiver IP',
+			width: 12,
+			default: '',
 		},
 		{
 			type: 'number',
