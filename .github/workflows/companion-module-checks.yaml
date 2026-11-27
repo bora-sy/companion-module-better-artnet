@@ -2,6 +2,10 @@ name: Companion Module Checks
 
 on:
   push:
+    # Not on tags: the shared checks require the tag to match the version in
+    # package.json, but releases take their version from the tag (see release.yaml)
+    branches:
+      - '**'
 
 jobs:
   check:

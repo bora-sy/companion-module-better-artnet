@@ -6,8 +6,16 @@ Based on [companion-module-generic-artnet](https://github.com/bitfocus/companion
 
 ## Releasing
 
-1. Set the new version in `package.json` (eg `3.1.0`) and commit it.
-2. Tag that commit with the same version and a `v` prefix, and push it: `git tag v3.1.0 && git push origin v3.1.0`
-3. Publish a GitHub release from the tag: `gh release create v3.1.0 --generate-notes` (or from the Releases page).
+Publish a GitHub release with a version tag, eg `v3.1.0`:
 
-Publishing the release runs `.github/workflows/release.yaml`, which checks that the tag matches the `package.json` version, builds the module and attaches `better-artnet-3.1.0.tgz` to the release. Import that file in Companion under Modules.
+```sh
+gh release create v3.1.0 --generate-notes
+```
+
+(or create it from the Releases page, with a new tag). Nothing needs to be committed first: the version comes from the tag.
+
+Publishing the release runs `.github/workflows/release.yaml`, which writes the tag's version (`3.1.0`) into `package.json` in its own checkout, builds, lints and tests the module, and attaches `better-artnet-3.1.0.tgz` to the release. Import that file in Companion under Modules.
+
+- Tags must look like `v1.2.3` or `v1.2.3-beta.1`; anything else fails the workflow.
+- Marking the release as a pre-release builds the package as a pre-release.
+- `package.json` in git stays at `0.0.0`, so local builds (`yarn package`) show up as version 0.0.0.

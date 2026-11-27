@@ -1,5 +1,9 @@
 name: Release
 
+# Publishing a GitHub release builds the module and attaches the package to it.
+# The version comes from the release tag (v3.1.0 -> 3.1.0): it is written into
+# package.json in the CI checkout only, so package.json in git never needs bumping.
+
 on:
   release:
     types: [published]
@@ -10,44 +14,64 @@ permissions:
 jobs:
   package:
     name: Package module
-
-    # The template itself cannot be packaged, as its manifest still holds placeholders
-    if: ${{ !contains(github.repository, 'companion-module-template-') }}
-
-    permissions:
-      packages: read
-
-    uses: bitfocus/actions/.github/workflows/module-checks.yaml@main
-    with:
-      # A release can be published against any tag, not just the default branch
-      git-ref: ${{ github.event.release.tag_name }}
-      prerelease: ${{ github.event.release.prerelease }}
-      upload-artifact: true
-
-  attach:
-    name: Attach package to release
-    needs: package
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       # Needed to upload the built package as a release asset
       contents: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      PRERELEASE: ${{ github.event.release.prerelease }}
 
     steps:
-      - name: Download package
-        uses: actions/download-artifact@v8
+      - uses: actions/checkout@v7
         with:
-          # The shared workflow always uploads its package as 'pkg', holding pkg.tgz
-          name: pkg
+          # A release can be published against any tag, not just the default branch
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+      - name: Use Node.js 26.x
+        # This should match the version of Node.js you have defined in the manifest.json runtime field
+        uses: actions/setup-node@v6
+        with:
+          node-version: 26.x
+      - name: Prepare Environment
+        run: corepack enable
+      - name: Prepare module
+        run: yarn install --immutable
+        env:
+          CI: true
+
+      - name: Set version from the release tag
+        run: |
+          VERSION="${TAG#v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag '$TAG' is not a version like v1.2.3 or v1.2.3-beta.1"
+            exit 1
+          fi
+          npm pkg set version="$VERSION"
+          echo "Building version $VERSION"
+
+      - name: Build, lint and test
+        run: |
+          yarn build
+          yarn lint
+          yarn test
+        env:
+          CI: true
+
+      - name: Package module
+        run: |
+          if [ "$PRERELEASE" = "true" ]; then
+            yarn companion-module-build --prerelease
+          else
+            yarn companion-module-build
+          fi
+        env:
+          CI: true
+
       - name: Attach package to release
         # gh is preinstalled on the runner, so this needs no third party action.
-        # --clobber lets the workflow be re-run against a release that already has
-        # the asset attached.
-        run: |
-          NAME="${GITHUB_REPOSITORY#*/companion-module-}-${TAG#v}"
-          ASSET="${NAME//[^a-zA-Z0-9.-]/-}.tgz"
-          mv pkg.tgz "$ASSET"
-          gh release upload "$TAG" "$ASSET" --clobber --repo "$GITHUB_REPOSITORY"
+        # --clobber lets the workflow be re-run against a release that already has the asset attached.
+        run: gh release upload "$TAG" better-artnet-*.tgz --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.release.tag_name }}
