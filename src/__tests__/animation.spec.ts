@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { buildAnimation, parseChannelValues, parseSteps, ParseCache } from '../animation.js'
 
@@ -135,6 +136,19 @@ describe('parseChannelValues', () => {
 		expectError(parseChannelValues('{"1": 300}'), /channels\.1/)
 		expectError(parseChannelValues('[1, 2]'), /channels/)
 		expectError(parseChannelValues('{'), /Invalid JSON/)
+	})
+})
+
+describe('HELP.md examples', () => {
+	const help = readFileSync(new URL('../../companion/HELP.md', import.meta.url), 'utf8')
+	const examples = [...help.matchAll(/```json\n([\s\S]*?)```/g)].map((match) => match[1])
+
+	it('has examples', () => {
+		expect(examples.length).toBeGreaterThanOrEqual(4)
+	})
+
+	it.each(examples.map((example, i) => [i, example]))('example %i is valid', (_i, example) => {
+		expect(parseSteps(example)).toMatchObject({ ok: true })
 	})
 })
 
