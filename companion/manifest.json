@@ -1,21 +1,21 @@
 {
 	"$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
 	"type": "connection",
-	"id": "generic-artnet",
-	"name": "generic-artnet",
-	"shortname": "artnet",
-	"description": "Artnet module for Companion",
+	"id": "better-artnet",
+	"name": "better-artnet",
+	"shortname": "better-artnet",
+	"description": "Art-Net output with an animation engine, based on generic-artnet",
 	"version": "0.0.0",
 	"license": "MIT",
-	"repository": "git+https://github.com/bitfocus/companion-module-generic-artnet.git",
-	"bugs": "https://github.com/bitfocus/companion-module-generic-artnet/issues",
+	"repository": "git+https://github.com/bora-sy/companion-module-better-artnet.git",
+	"bugs": "https://github.com/bora-sy/companion-module-better-artnet/issues",
 	"maintainers": [
 		{
-			"name": "Håkon Nessjøen",
-			"email": "haakon@bitfocus.io"
+			"name": "Bora",
+			"email": "89869983+bora-sy@users.noreply.github.com"
 		}
 	],
-	"legacyIds": ["artnet"],
+	"legacyIds": [],
 	"runtime": {
 		"type": "node26",
 		"api": "nodejs-ipc",
@@ -23,6 +23,6 @@
 		"entrypoint": "../dist/main.js"
 	},
 	"manufacturer": "Generic",
-	"products": ["Art-Net"],
-	"keywords": ["Protocol", "Lighting", "Generic"]
+	"products": ["Better Art-Net"],
+	"keywords": ["Protocol", "Lighting", "Generic", "Animation"]
 }

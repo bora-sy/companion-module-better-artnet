@@ -1,5 +1,5 @@
 {
-	"name": "generic-artnet",
+	"name": "better-artnet",
 	"version": "3.0.0",
 	"main": "dist/main.js",
 	"type": "module",
@@ -17,7 +17,7 @@
 	"license": "MIT",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/bitfocus/companion-module-generic-artnet.git"
+		"url": "git+https://github.com/bora-sy/companion-module-better-artnet.git"
 	},
 	"engines": {
 		"node": "^26",
