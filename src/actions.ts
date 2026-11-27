@@ -103,6 +103,13 @@ function parseValueList(str: string): number[] | null {
 	return values
 }
 
+/**
+ * Run a single step through the engine. Like the other basic actions, this stops a running animation
+ */
+function fadeChannels(self: ModuleInstance, values: Array<readonly [number, number]>, duration: number): void {
+	self.engine.playStandalone({ values, fade: duration, wait: 0 })
+}
+
 export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefinitions<ActionsSchema> {
 	return {
 		set: {
@@ -122,9 +129,9 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 				durationField,
 			],
 			callback: (action) => {
-				self.transitions.run(
-					action.options.channel - 1,
-					toNumber(action.options.value),
+				fadeChannels(
+					self,
+					[[action.options.channel - 1, toNumber(action.options.value)]],
 					toNumber(action.options.duration),
 				)
 			},
@@ -152,10 +159,11 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 					return
 				}
 
-				const duration = toNumber(action.options.duration)
-				for (const { channel, value } of result.values) {
-					self.transitions.run(channel, value, duration)
-				}
+				fadeChannels(
+					self,
+					result.values.map(({ channel, value }) => [channel, value] as const),
+					toNumber(action.options.duration),
+				)
 			},
 		},
 		set_consecutive: {
@@ -187,9 +195,11 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 				}
 
 				const start = action.options.start - 1
-				const duration = toNumber(action.options.duration)
-
-				values.forEach((value, i) => self.transitions.run(start + i, value, duration))
+				fadeChannels(
+					self,
+					values.map((value, i) => [start + i, value] as const),
+					toNumber(action.options.duration),
+				)
 			},
 		},
 		offset: {
@@ -210,9 +220,11 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 			],
 			callback: (action) => {
 				const channel = action.options.channel - 1
+				// Bring the channel up to date, so the offset applies to the value right now
+				self.engine.update()
 				const newval = toDmxValue(self.data[channel] + Number(action.options.value)) // clamp to range
 
-				self.transitions.run(channel, isNaN(newval) ? 0 : newval, toNumber(action.options.duration))
+				fadeChannels(self, [[channel, isNaN(newval) ? 0 : newval]], toNumber(action.options.duration))
 			},
 		},
 	}

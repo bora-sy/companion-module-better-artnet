@@ -51,8 +51,8 @@ export interface EngineOptions {
 	tickMs: number
 	/** Interval between sends while nothing is changing (ms) */
 	keepaliveMs: number
-	/** Called whenever a frame of data should be transmitted */
-	onSend: () => void
+	/** Called whenever a frame of data should be transmitted. `changed` is false for keepalive sends */
+	onSend: (changed: boolean) => void
 	/** Called after the playing state, name or step changes */
 	onStateChange?: (state: EngineState) => void
 	clock?: Clock
@@ -91,7 +91,7 @@ const IDLE_STATE: EngineState = { playing: false, name: '', step: 0 }
 export class Engine {
 	readonly #data: number[]
 	readonly #clock: Clock
-	readonly #onSend: () => void
+	readonly #onSend: (changed: boolean) => void
 	readonly #onStateChange: ((state: EngineState) => void) | undefined
 
 	readonly #fades = new Map<number, Fade>()
@@ -195,19 +195,19 @@ export class Engine {
 		if (this.isPlaying()) {
 			this.#runFrame(now)
 		} else if (now - this.#lastSend >= this.#keepaliveMs) {
-			this.#send(now)
+			this.#send(now, false)
 		}
 	}
 
 	#runFrame(now: number): void {
 		this.#advance(now)
-		this.#send(now)
+		this.#send(now, true)
 		this.#reportState()
 	}
 
-	#send(now: number): void {
+	#send(now: number, changed: boolean): void {
 		this.#lastSend = now
-		this.#onSend()
+		this.#onSend(changed)
 	}
 
 	#createSequence(animation: Animation, now: number, standalone: boolean): Sequence {

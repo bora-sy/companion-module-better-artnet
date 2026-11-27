@@ -1,7 +1,7 @@
 import { InstanceBase, InstanceStatus, type SomeCompanionConfigField } from '@companion-module/base'
 import { ArtNetClient } from './artnet.js'
 import { UpgradeScripts } from './upgrades.js'
-import { Transitions } from './transitions.js'
+import { Engine } from './engine.js'
 import { MAX_CHANNEL, TIMER_SLOW_DEFAULT, TIMER_FAST_DEFAULT } from './constants.js'
 import { GetActionDefinitions, type ActionsSchema } from './actions.js'
 import { GetConfigFields, type ModuleConfig } from './config.js'
@@ -21,10 +21,9 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> {
 	config!: ModuleConfig // Setup in init()
 
 	readonly data: number[] = new Array<number>(MAX_CHANNEL).fill(0)
-	transitions!: Transitions // Setup in init()
+	engine!: Engine // Setup in init()
 
 	#client: ArtNetClient | undefined
-	#slowSendTimer: NodeJS.Timeout | undefined
 
 	constructor(internal: unknown) {
 		super(internal)
@@ -33,21 +32,34 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> {
 	async init(config: ModuleConfig): Promise<void> {
 		this.config = config
 
+		this.engine = new Engine(this.data, {
+			tickMs: this.#tickMs(),
+			keepaliveMs: this.#keepaliveMs(),
+			onSend: (changed) => {
+				this.doSend()
+				if (changed) this.checkFeedbacks('channel_value')
+			},
+		})
+		this.engine.start()
+
 		this.setActionDefinitions(GetActionDefinitions(this))
 		this.setFeedbackDefinitions(GetFeedbackDefinitions(this))
 
 		await this.configUpdated(config)
 	}
 
+	#tickMs(): number {
+		return this.config.timer_fast || TIMER_FAST_DEFAULT
+	}
+
+	#keepaliveMs(): number {
+		return this.config.timer_slow || TIMER_SLOW_DEFAULT
+	}
+
 	async configUpdated(config: ModuleConfig): Promise<void> {
 		this.config = config
 
-		if (this.transitions) this.transitions.stopAll()
-		this.transitions = new Transitions(this.data, this.config.timer_fast || TIMER_FAST_DEFAULT, () => {
-			// Values only change during a transition tick
-			this.doSend()
-			this.checkFeedbacks('channel_value')
-		})
+		this.engine.setTiming(this.#tickMs(), this.#keepaliveMs())
 
 		// Close current client
 		if (this.#client !== undefined) {
@@ -77,32 +89,15 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> {
 		} else {
 			this.updateStatus(InstanceStatus.BadConfig, 'Missing host')
 		}
-
-		if (this.#slowSendTimer) {
-			clearInterval(this.#slowSendTimer)
-			this.#slowSendTimer = undefined
-		}
-
-		this.#slowSendTimer = setInterval(() => {
-			// Skip the slow poll if a transition is running
-			if (!this.transitions.isRunning()) {
-				this.doSend()
-			}
-		}, this.config.timer_slow || TIMER_SLOW_DEFAULT)
 	}
 
 	// When module gets deleted
 	async destroy(): Promise<void> {
-		this.transitions.stopAll()
+		this.engine.destroy()
 
 		if (this.#client) {
 			this.#client.close()
 			this.#client = undefined
-		}
-
-		if (this.#slowSendTimer) {
-			clearInterval(this.#slowSendTimer)
-			this.#slowSendTimer = undefined
 		}
 	}
 
