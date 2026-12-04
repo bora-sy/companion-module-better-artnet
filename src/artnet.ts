@@ -18,10 +18,6 @@ export function toDmxValue(value: unknown): number {
 }
 
 /**
- * Called with an error when something fails, or null after each successful send.
- * `host` is the target the send was for, or null for an error of the socket itself
- */
-/**
  * Parse a list of IPv4 addresses, separated by commas, semicolons or spaces
  * @returns the valid addresses without repeats, and the entries which are not an IPv4 address
  */
@@ -36,11 +32,16 @@ export function parseHostList(text: string): { hosts: string[]; invalid: string[
 	return { hosts, invalid }
 }
 
+/**
+ * Called with an error when something fails, or null after each successful send.
+ * `host` is the target the send was for, or null for an error of the socket itself
+ */
 export type ArtNetStatusCallback = (host: string | null, err: Error | null) => void
 
 /**
- * A minimal Art-Net transmitter, sending ArtDmx packets for a single universe to one or more addresses.
- * Each frame is built once and sent to every address from the same socket.
+ * A minimal Art-Net transmitter, sending ArtDmx packets for one or more universes to one or more addresses.
+ * Each frame is built once and sent to every address from the same socket. A node ignores the universes
+ * it does not output, so every universe can go to every address.
  *
  * A target address can be either:
  *  - a unicast address of a node (the preferred mode since Art-Net II)
@@ -50,21 +51,19 @@ export type ArtNetStatusCallback = (host: string | null, err: Error | null) => v
 export class ArtNetClient {
 	readonly #hosts: readonly string[]
 	readonly #port: number
-	readonly #universe: number
 	readonly #socket: dgram.Socket
-	#sequence = 0
+	/** The last sequence number of each universe */
+	readonly #sequences = new Map<number, number>()
 	readonly #onStatus: ArtNetStatusCallback | undefined
 
 	/**
 	 * @param hosts Target ip addresses (unicast or broadcast), eg the lights and a visualiser
-	 * @param universe 15bit Port-Address (Net + Sub-Net + Universe)
 	 * @param onStatus See ArtNetStatusCallback
 	 * @param port
 	 */
-	constructor(hosts: readonly string[], universe: number, onStatus?: ArtNetStatusCallback, port = ARTNET_PORT) {
+	constructor(hosts: readonly string[], onStatus?: ArtNetStatusCallback, port = ARTNET_PORT) {
 		this.#hosts = [...new Set(hosts)]
 		this.#port = port
-		this.#universe = universe & 0x7fff
 		this.#onStatus = onStatus
 
 		this.#socket = dgram.createSocket('udp4')
@@ -86,24 +85,27 @@ export class ArtNetClient {
 
 	/**
 	 * Build an ArtDmx packet
+	 * @param universe 15bit Port-Address (Net + Sub-Net + Universe)
 	 * @param data channel values
 	 */
-	buildDmxPacket(data: ArrayLike<number>): Buffer {
+	buildDmxPacket(universe: number, data: ArrayLike<number>): Buffer {
 		// Length must be even, and in the range 2-512
 		let length = Math.min(data.length, DMX_MAX_CHANNELS)
 		if (length % 2 === 1) length++
 		if (length < 2) length = 2
 
-		// 0 means sequencing is disabled, so cycle through 1-255
-		this.#sequence = (this.#sequence % 255) + 1
+		// 0 means sequencing is disabled, so cycle through 1-255. Each universe has its own sequence
+		universe &= 0x7fff
+		const sequence = ((this.#sequences.get(universe) ?? 0) % 255) + 1
+		this.#sequences.set(universe, sequence)
 
 		const buf = Buffer.alloc(DMX_HEADER_LENGTH + length)
 		ARTNET_ID.copy(buf, 0)
 		buf.writeUInt16LE(OP_DMX, 8)
 		buf.writeUInt16BE(PROTOCOL_VERSION, 10)
-		buf.writeUInt8(this.#sequence, 12)
+		buf.writeUInt8(sequence, 12)
 		buf.writeUInt8(0, 13) // Physical: informational only
-		buf.writeUInt16LE(this.#universe, 14) // SubUni (low byte), then Net (high 7 bits)
+		buf.writeUInt16LE(universe, 14) // SubUni (low byte), then Net (high 7 bits)
 		buf.writeUInt16BE(length, 16)
 
 		const count = Math.min(data.length, length)
@@ -115,11 +117,12 @@ export class ArtNetClient {
 	}
 
 	/**
-	 * Send a frame of dmx data to every target
+	 * Send a frame of dmx data for a universe to every target
+	 * @param universe 15bit Port-Address (Net + Sub-Net + Universe)
 	 * @param data channel values
 	 */
-	send(data: ArrayLike<number>): void {
-		const buf = this.buildDmxPacket(data)
+	send(universe: number, data: ArrayLike<number>): void {
+		const buf = this.buildDmxPacket(universe, data)
 		for (const host of this.#hosts) {
 			this.#socket.send(buf, this.#port, host, (err) => {
 				if (this.#onStatus) this.#onStatus(host, err || null)

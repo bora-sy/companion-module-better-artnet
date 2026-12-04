@@ -1,14 +1,14 @@
 import type { CompanionActionDefinitions, CompanionInputFieldNumber } from '@companion-module/base'
 import type ModuleInstance from './main.js'
-import { MAX_CHANNEL, MAX_VALUE } from './constants.js'
+import { MAX_CHANNEL, MAX_UNIVERSE, MAX_VALUE } from './constants.js'
 import { toDmxValue } from './artnet.js'
-import { buildAnimation, parseChannelValues, type LoopOption } from './animation.js'
+import { buildAnimation, parseChannelValues, resolveValues, type LoopOption } from './animation.js'
 
 export type ActionsSchema = {
-	set: { options: { channel: number; value: number; duration: number } }
-	set_complex: { options: { params: string; duration: number } }
-	set_consecutive: { options: { start: number; values: string; duration: number } }
-	offset: { options: { channel: number; value: number; duration: number } }
+	set: { options: { universe: number; channel: number; value: number; duration: number } }
+	set_complex: { options: { universe: number; params: string; duration: number } }
+	set_consecutive: { options: { universe: number; start: number; values: string; duration: number } }
+	offset: { options: { universe: number; channel: number; value: number; duration: number } }
 	animated_complex: { options: { steps: string; name: string; loop: LoopOption; loop_count: number } }
 	stop: { options: { mode: 'freeze' | 'fade_out'; duration: number } }
 	panic: { options: Record<string, never> }
@@ -33,6 +33,42 @@ function channelField<TKey extends string>(id: TKey, label: string): CompanionIn
 	}
 }
 
+export const universeField: CompanionInputFieldNumber<'universe'> = {
+	type: 'number',
+	label: `Universe (Range 0-${MAX_UNIVERSE})`,
+	id: 'universe',
+	tooltip: 'One of the universes in the connection config',
+	default: 0,
+	min: 0,
+	max: MAX_UNIVERSE,
+	step: 1,
+	asInteger: true,
+}
+
+/**
+ * The value of a universe option. Falls back to the default universe of the connection
+ * for an action or feedback saved before it had the option
+ */
+export function universeOption(self: ModuleInstance, value: unknown): number {
+	const num = Number(value)
+	return value === undefined || value === null || value === '' || !Number.isInteger(num)
+		? self.layout.defaultUniverse
+		: num
+}
+
+/**
+ * The index of a channel in the channel data, logging an error when the universe is not sent
+ * @param channel 0-based channel in the universe
+ */
+function channelIndex(self: ModuleInstance, actionName: string, universe: number, channel: number): number | undefined {
+	const index = self.layout.index(universe, channel)
+	if (index === undefined) {
+		const reason = self.layout.has(universe) ? `Invalid channel ${channel + 1}` : self.layout.notSentError(universe)
+		self.log('error', `${reason}, in the "${actionName}" action`)
+	}
+	return index
+}
+
 const durationField: CompanionInputFieldNumber<'duration'> = {
 	type: 'number',
 	label: `Fade time (ms)`,
@@ -45,33 +81,38 @@ const durationField: CompanionInputFieldNumber<'duration'> = {
 }
 
 interface ChannelValue {
-	/** 0-based channel index */
+	/** The universe, or null for the universe of the action */
+	universe: number | null
+	/** 0-based channel in the universe */
 	channel: number
 	value: number
 }
 
 /**
- * Parse a channel number or range, eg `5` or `1-20`
- * @returns the 0-based channel indices, or null if invalid
+ * Parse a channel number or range, optionally with a universe, eg `5`, `1-20` or `1/1-20`
+ * @returns the universe (null when not given) and the 0-based channels, or null if invalid
  */
-function parseChannelSpec(spec: string): number[] | null {
-	const match = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(spec.trim())
+function parseChannelSpec(spec: string): { universe: number | null; channels: number[] } | null {
+	const match = /^(?:(\d+)\s*\/\s*)?(\d+)(?:\s*-\s*(\d+))?$/.exec(spec.trim())
 	if (!match) return null
 
-	const start = Number(match[1])
-	const end = match[2] === undefined ? start : Number(match[2])
+	const universe = match[1] === undefined ? null : Number(match[1])
+	const start = Number(match[2])
+	const end = match[3] === undefined ? start : Number(match[3])
 	if (start < 1 || end > MAX_CHANNEL || end < start) return null
+	if (universe !== null && universe > MAX_UNIVERSE) return null
 
 	const channels: number[] = []
 	for (let ch = start; ch <= end; ch++) channels.push(ch - 1)
-	return channels
+	return { universe, channels }
 }
 
 /**
- * Parse groups of `channel,value` separated by semicolons. The channel can be a range, eg `1-20,127`
+ * Parse groups of `channel,value` separated by semicolons. The channel can be a range, eg `1-20,127`,
+ * and can name its universe, eg `1/1-20,127`
  * @returns the values to set, or an error describing the first invalid group
  */
-function parseComplexParams(str: string): { values: ChannelValue[] } | { error: string } {
+export function parseComplexParams(str: string): { values: ChannelValue[] } | { error: string } {
 	const values: ChannelValue[] = []
 
 	for (const rawGroup of str.split(';')) {
@@ -81,13 +122,13 @@ function parseComplexParams(str: string): { values: ChannelValue[] } | { error: 
 		const [channelSpec, valueStr] = group.split(',')
 		if (valueStr === undefined) return { error: `Missing value in "${group}"` }
 
-		const channels = parseChannelSpec(channelSpec)
-		if (!channels) return { error: `Invalid channel "${channelSpec.trim()}" in "${group}"` }
+		const spec = parseChannelSpec(channelSpec)
+		if (!spec) return { error: `Invalid channel "${channelSpec.trim()}" in "${group}"` }
 
 		const value = Number(valueStr.trim())
 		if (valueStr.trim() === '' || !Number.isFinite(value)) return { error: `Invalid value in "${group}"` }
 
-		for (const channel of channels) values.push({ channel, value })
+		for (const channel of spec.channels) values.push({ universe: spec.universe, channel, value })
 	}
 
 	return { values }
@@ -119,6 +160,7 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 		set: {
 			name: 'Set Value',
 			options: [
+				universeField,
 				channelField('channel', 'Channel'),
 				{
 					type: 'number',
@@ -133,22 +175,27 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 				durationField,
 			],
 			callback: (action) => {
-				fadeChannels(
-					self,
-					[[action.options.channel - 1, toNumber(action.options.value)]],
-					toNumber(action.options.duration),
-				)
+				const universe = universeOption(self, action.options.universe)
+				const index = channelIndex(self, 'Set Value', universe, action.options.channel - 1)
+				if (index === undefined) return
+
+				fadeChannels(self, [[index, toNumber(action.options.value)]], toNumber(action.options.duration))
 			},
 		},
 		set_complex: {
 			name: 'Set Complex Value',
 			options: [
 				{
+					...universeField,
+					tooltip: 'The universe of channels written without one. One of the universes in the connection config',
+				},
+				{
 					type: 'textinput',
 					label: `Channel (Range 1-${MAX_CHANNEL}), Value (Range 0-${MAX_VALUE});`,
 					tooltip:
-						'Each parameter should be separated by a comma (,) and each group of parameters should be separated by a semicolon (;)',
-					description: 'Use a range to set multiple channels to the same value, eg 1-20,127;30,255;',
+						'Each parameter should be separated by a comma (,) and each group of parameters should be separated by a semicolon (;). ' +
+						'Write a channel as universe/channel to use another universe, eg 1/5,255;',
+					description: 'Use a range to set multiple channels to the same value, eg 1-20,127;30,255;1/1-20,0;',
 					id: 'params',
 					default: '1,0;',
 					useVariables: true,
@@ -163,17 +210,22 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 					return
 				}
 
-				fadeChannels(
-					self,
-					result.values.map(({ channel, value }) => [channel, value] as const),
-					toNumber(action.options.duration),
-				)
+				const actionUniverse = universeOption(self, action.options.universe)
+				const values: Array<readonly [number, number]> = []
+				for (const { universe, channel, value } of result.values) {
+					const index = channelIndex(self, 'Set Complex Value', universe ?? actionUniverse, channel)
+					if (index === undefined) return
+					values.push([index, value])
+				}
+
+				fadeChannels(self, values, toNumber(action.options.duration))
 			},
 		},
 		set_consecutive: {
 			name: 'Set Consecutive Values',
 			description: 'Set a run of channels, starting from the given channel. Useful for fixtures with multiple channels',
 			options: [
+				universeField,
 				channelField('start', 'Start channel'),
 				{
 					type: 'textinput',
@@ -198,17 +250,24 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 					return
 				}
 
+				const universe = universeOption(self, action.options.universe)
 				const start = action.options.start - 1
-				fadeChannels(
-					self,
-					values.map((value, i) => [start + i, value] as const),
-					toNumber(action.options.duration),
-				)
+				if (channelIndex(self, 'Set Consecutive Values', universe, start) === undefined) return
+
+				// Values past the end of the universe are dropped, rather than running into the next universe
+				const channels: Array<readonly [number, number]> = []
+				values.forEach((value, i) => {
+					const index = self.layout.index(universe, start + i)
+					if (index !== undefined) channels.push([index, value])
+				})
+
+				fadeChannels(self, channels, toNumber(action.options.duration))
 			},
 		},
 		offset: {
 			name: 'Offset Value',
 			options: [
+				universeField,
 				channelField('channel', 'Channel'),
 				{
 					type: 'number',
@@ -223,12 +282,15 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 				durationField,
 			],
 			callback: (action) => {
-				const channel = action.options.channel - 1
+				const universe = universeOption(self, action.options.universe)
+				const index = channelIndex(self, 'Offset Value', universe, action.options.channel - 1)
+				if (index === undefined) return
+
 				// Bring the channel up to date, so the offset applies to the value right now
 				self.engine.update()
-				const newval = toDmxValue(self.data[channel] + Number(action.options.value)) // clamp to range
+				const newval = toDmxValue(self.data[index] + Number(action.options.value)) // clamp to range
 
-				fadeChannels(self, [[channel, isNaN(newval) ? 0 : newval]], toNumber(action.options.duration))
+				fadeChannels(self, [[index, isNaN(newval) ? 0 : newval]], toNumber(action.options.duration))
 			},
 		},
 		animated_complex: {
@@ -240,7 +302,8 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 					label: 'Steps (JSON)',
 					id: 'steps',
 					tooltip:
-						'A JSON array of steps. "v" maps channel numbers to values, "f" is the fade time (ms) and "w" is the time until the next step starts (ms). ' +
+						'A JSON array of steps. "v" maps channels to values, "f" is the fade time (ms) and "w" is the time until the next step starts (ms). ' +
+						'A channel is a number in the default universe, or universe/channel such as "1/5". ' +
 						'The array can also be wrapped with a loop: {"loop": "count", "loop_count": 3, "steps": [...]}',
 					description: 'eg [{"v": {"1": 255, "5": 255}, "f": 200, "w": 80}, {"v": {"1": 0}, "f": 400, "w": 0}]',
 					default: '[{"v": {"1": 255}, "f": 500, "w": 500}, {"v": {"1": 0}, "f": 500, "w": 500}]',
@@ -291,6 +354,7 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 					String(action.options.name ?? '').trim(),
 					action.options.loop,
 					toNumber(action.options.loop_count),
+					self.layout,
 				)
 				if (!result.ok) {
 					// Never play part of an invalid animation
@@ -342,7 +406,8 @@ export function GetActionDefinitions(self: ModuleInstance): CompanionActionDefin
 			description: 'Stop the running animation and instantly apply the panic state from the connection config',
 			options: [],
 			callback: () => {
-				const result = parseChannelValues(self.config.panic_state ?? '')
+				const parsed = parseChannelValues(self.config.panic_state ?? '')
+				const result = parsed.ok ? resolveValues(parsed.value, self.layout) : parsed
 				if (!result.ok) {
 					// Still stop, so that nothing keeps changing
 					self.engine.freeze()
