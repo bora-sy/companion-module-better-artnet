@@ -2,7 +2,7 @@
 
 An Art-Net module with an animation engine, based on the Generic Art-Net module.
 
-This module will transmit ArtNet packets to the ip and universe you specify below. If you need multiple universes, use multiple artnet instances.
+This module will transmit ArtNet packets to the ip and universes you specify below. One connection can send several universes, and an animation can change channels in all of them at once.
 
 The Receiver IP can be either:
 
@@ -11,22 +11,23 @@ The Receiver IP can be either:
 
 ### Config
 
+- Universes: the universes to send, separated by commas, eg `0, 1` (up to 16; a range such as `0-3` also works). Every universe is sent to every IP address, and a node only outputs the universes it is set up for, so two universes on one node need nothing more. The first universe is the default universe: a channel written without a universe, such as `"5"` in an animation, is in it
 - Also send to: more IP addresses, separated by commas, that get exactly the same packets as the Receiver IP. Useful to watch the output on a visualiser while the lights keep running, eg `127.0.0.1` for one on the same computer. Each frame is built once and sent to every address, so a second target costs one more UDP packet per frame (about 20 KB/s at 40fps). Entries which are not an IP address are ignored with a warning
 - Keepalive interval: how often the current values are sent while nothing is changing (default 1000ms)
 - Animation tick interval: how often values are updated and sent while an animation or fade is running (default 25ms, which is 40fps)
-- Panic state: a JSON object of channel to value, applied by the Panic action, eg `{"1": 255, "2": 255, "3": 255}`. Channels which are not listed keep their current value
+- Panic state: a JSON object of channel to value, applied by the Panic action, eg `{"1": 255, "2": 255, "3": 255}`. A channel can name its universe, eg `"1/5"`. Channels which are not listed keep their current value
 
 ### Actions
 
 - Set Value: Set a channel in the universe to the specified value
-- Set Complex Value: Set multiple channels in the universe to their specified values, written as `channel,value;channel,value;`. A range of channels can be set to the same value, eg `1-20,127;`
+- Set Complex Value: Set multiple channels in the universe to their specified values, written as `channel,value;channel,value;`. A range of channels can be set to the same value, eg `1-20,127;`. A channel or range can name another universe, eg `1/1-20,127;`
 - Set Consecutive Values: Set a run of channels starting from a start channel, written as `value,value,value`. Useful for fixtures which use multiple channels, as only the start channel needs changing
 - Offset Value: Offset a value by a set amount
 - Play Animation: Play a sequence of steps, see below
 - Stop Animation: Stop the running animation. Either freeze every channel at its current value, or fade every channel to 0 over a set time
 - Panic: Stop the running animation and instantly apply the panic state from the config
 
-Each of the Set and Offset actions can fade to the new value, by setting a fade time.
+Each of the Set and Offset actions has a Universe option, which must be one of the universes in the config, and can fade to the new value by setting a fade time.
 
 Only one animation runs at a time. Starting an animation, Stop or Panic stops whatever is running, and channels stay at the value they had reached (they do not jump to their targets). The Set and Offset actions also stop a running animation, but fades started by other Set and Offset actions keep going unless they are on the same channel.
 
@@ -46,7 +47,7 @@ The steps of the Play Animation action are a JSON array. You can paste the JSON 
 
 Each step has:
 
-- `v`: the channels to change, as channel number (1-512) to value (whole numbers 0-255). Channels which are not listed are left alone
+- `v`: the channels to change, as channel to value (whole numbers 0-255). A channel is either a channel number (1-512) in the default universe, eg `"5"`, or a universe and channel number, eg `"1/5"` for channel 5 of universe 1. Channels which are not listed are left alone
 - `f`: fade time in ms. `0` (the default) snaps to the value
 - `w`: the time in ms from the start of this step until the next step starts. Defaults to `0`
 
@@ -70,7 +71,7 @@ The steps can also carry their own loop and name, so that whatever fills the var
 
 With the Loop option of the action set to "From the steps" (the default for new actions), this loop is used, and a plain array plays once. Choosing any other Loop option in the action overrides the loop in the steps.
 
-If the steps are invalid, nothing is played. The error is logged and shown in the `last_error` variable.
+If the steps are invalid, or change a universe that is not in the config, nothing is played. The error is logged and shown in the `last_error` variable.
 
 #### Examples
 
@@ -149,6 +150,15 @@ Breathe: slowly fade all fixtures white up and down. Set Loop to "Loop forever".
 ]
 ```
 
+Two universes: the first fixture of universe 0 and the first fixture of universe 1 fade to red together, then the second fixture of each follows. With `0, 1` in the config, `"1"` and `"0/1"` are the same channel.
+
+```json
+[
+	{ "v": { "0/1": 255, "0/2": 0, "0/3": 0, "1/1": 255, "1/2": 0, "1/3": 0 }, "f": 300, "w": 150 },
+	{ "v": { "0/4": 255, "0/5": 0, "0/6": 0, "1/4": 255, "1/5": 0, "1/6": 0 }, "f": 300, "w": 0 }
+]
+```
+
 ### Variables
 
 - `anim_state`: `idle` or `playing`. Fades from the Set and Offset actions also count as playing
@@ -158,5 +168,5 @@ Breathe: slowly fade all fixtures white up and down. Set Loop to "Loop forever".
 
 ### Feedbacks
 
-- Channel Value: The value currently being sent for a channel. This can be stored into a local variable, to show the value on a button
+- Channel Value: The value currently being sent for a channel of a universe. This can be stored into a local variable, to show the value on a button
 - Animation playing: True while an animation or fade is running. Set a name to only match an animation with that name
