@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { buildAnimation, parseChannelValues, parseSteps, ParseCache } from '../animation.js'
+import { buildAnimation, parseChannelValues, parseSteps, ParseCache, resolveValues } from '../animation.js'
+import { UniverseLayout } from '../universes.js'
+
+/** A channel of the default universe, 0-based */
+const ch = (channel: number, universe: number | null = null) => ({ universe, channel })
+/** A connection that sends only universe 0 */
+const L = new UniverseLayout([0])
 
 function expectError(result: { ok: boolean; error?: string }, match: RegExp) {
 	expect(result.ok).toBe(false)
@@ -16,13 +22,13 @@ describe('parseSteps', () => {
 				steps: [
 					{
 						values: [
-							[0, 255],
-							[4, 128],
+							[ch(0), 255],
+							[ch(4), 128],
 						],
 						fade: 200,
 						wait: 80,
 					},
-					{ values: [[511, 0]], fade: 0, wait: 0 },
+					{ values: [[ch(511), 0]], fade: 0, wait: 0 },
 				],
 				loop: null,
 				name: '',
@@ -32,7 +38,7 @@ describe('parseSteps', () => {
 
 	it('defaults the fade and wait to 0', () => {
 		const result = parseSteps('[{"v": {"1": 10}}]')
-		expect(result.ok && result.value.steps[0]).toEqual({ values: [[0, 10]], fade: 0, wait: 0 })
+		expect(result.ok && result.value.steps[0]).toEqual({ values: [[ch(0), 10]], fade: 0, wait: 0 })
 	})
 
 	it('allows surrounding whitespace and newlines', () => {
@@ -56,7 +62,7 @@ describe('parseSteps', () => {
 		const counted = parseSteps('{"loop": "count", "loop_count": 3, "steps": [{"v": {"1": 1}, "w": 10}]}')
 		expect(counted).toEqual({
 			ok: true,
-			value: { steps: [{ values: [[0, 1]], fade: 0, wait: 10 }], loop: { mode: 'count', count: 3 }, name: '' },
+			value: { steps: [{ values: [[ch(0), 1]], fade: 0, wait: 10 }], loop: { mode: 'count', count: 3 }, name: '' },
 		})
 
 		const named = parseSteps('{"name": " Kırmızı kazandı ", "steps": [{"v": {"1": 1}}]}')
@@ -117,6 +123,23 @@ describe('parseSteps', () => {
 		expectError(parseSteps('[{"v": {"1": 1}}, {"v": {"1": 1}}, {"v": {"1": 999}}]'), /^step\[2\]/)
 	})
 
+	it('parses a channel with its universe', () => {
+		const result = parseSteps('[{"v": {"1/5": 255, "0/1": 1, "32767/512": 2, "7": 3}}]')
+		expect(result.ok && result.value.steps[0].values).toEqual([
+			[ch(6), 3],
+			[ch(4, 1), 255],
+			[ch(0, 0), 1],
+			[ch(511, 32767), 2],
+		])
+	})
+
+	it.each(['1/0', '1/513', '32768/1', '1/', '/1', '1/2/3', '1.5', ' 1/1'])(
+		'rejects the universe channel "%s"',
+		(key) => {
+			expectError(parseSteps(`[{"v": {"${key}": 1}}]`), /step\[0\]\.v.*universe and channel/)
+		},
+	)
+
 	it('reports the compact form and gzip encoding as not supported yet', () => {
 		expectError(parseSteps('[[[1, 255], 200, 80]]'), /compact array form .* not supported yet/)
 		expectError(parseSteps('gz:H4sIAAAAAAAAA4uOBQApu0wNAgAAAA=='), /gz: .* not supported yet/)
@@ -127,52 +150,80 @@ describe('buildAnimation', () => {
 	const steps = '[{"v": {"1": 255}, "f": 0, "w": 50}, {"v": {"1": 0}, "f": 0, "w": 50}]'
 
 	it('plays once without a loop', () => {
-		const result = buildAnimation(steps, 'win', 'none', 5)
+		const result = buildAnimation(steps, 'win', 'none', 5, L)
 		expect(result.ok && result.value.plays).toBe(1)
 		expect(result.ok && result.value.name).toBe('win')
 	})
 
 	it('loops forever or a set number of times', () => {
-		const infinite = buildAnimation(steps, '', 'infinite', 0)
+		const infinite = buildAnimation(steps, '', 'infinite', 0, L)
 		expect(infinite.ok && infinite.value.plays).toBe(Infinity)
-		const counted = buildAnimation(steps, '', 'count', 3)
+		const counted = buildAnimation(steps, '', 'count', 3, L)
 		expect(counted.ok && counted.value.plays).toBe(3)
 	})
 
 	it('rejects an invalid loop count', () => {
-		expectError(buildAnimation(steps, '', 'count', 0), /Loop count/)
-		expectError(buildAnimation(steps, '', 'count', 1.5), /Loop count/)
+		expectError(buildAnimation(steps, '', 'count', 0, L), /Loop count/)
+		expectError(buildAnimation(steps, '', 'count', 1.5, L), /Loop count/)
 	})
 
 	it('rejects a loop with no waits', () => {
-		expectError(buildAnimation('[{"v": {"1": 1}, "f": 100}]', '', 'infinite', 0), /wait time/)
-		expect(buildAnimation('[{"v": {"1": 1}, "f": 100}]', '', 'none', 0).ok).toBe(true)
+		expectError(buildAnimation('[{"v": {"1": 1}, "f": 100}]', '', 'infinite', 0, L), /wait time/)
+		expect(buildAnimation('[{"v": {"1": 1}, "f": 100}]', '', 'none', 0, L).ok).toBe(true)
+	})
+
+	describe('with several universes', () => {
+		const two = new UniverseLayout([3, 1])
+
+		it('places the channels of each universe', () => {
+			const result = buildAnimation('[{"v": {"5": 10, "1/5": 20, "3/512": 30}}]', '', 'none', 0, two)
+			expect(result.ok && result.value.steps[0].values).toEqual([
+				[4, 10], // the default universe is the first one, 3
+				[512 + 4, 20],
+				[511, 30],
+			])
+		})
+
+		it('rejects a universe that is not sent, naming the step', () => {
+			expectError(
+				buildAnimation('[{"v": {"1": 1}}, {"v": {"2/1": 1}}]', '', 'none', 0, two),
+				/^step\[1\]\.v: Universe 2 is not one of the universes of the connection \(3, 1\)/,
+			)
+		})
+
+		it('places the same text again for another layout', () => {
+			const text = '[{"v": {"1/1": 1}}]'
+			expect(buildAnimation(text, '', 'none', 0, two).ok).toBe(true)
+			expect(buildAnimation(text, '', 'none', 0, L).ok).toBe(false)
+			const again = buildAnimation(text, '', 'none', 0, two)
+			expect(again.ok && again.value.steps[0].values).toEqual([[512, 1]])
+		})
 	})
 
 	it('passes on parse errors', () => {
-		expectError(buildAnimation('nope', '', 'none', 0), /Invalid JSON/)
+		expectError(buildAnimation('nope', '', 'none', 0, L), /Invalid JSON/)
 	})
 
 	describe('with the loop from the steps', () => {
 		const wrap = (loop: string) => `{${loop}"steps": ${steps}}`
 
 		it('uses the loop given in the steps text', () => {
-			const counted = buildAnimation(wrap('"loop": "count", "loop_count": 4, '), 'a', 'steps', 99)
+			const counted = buildAnimation(wrap('"loop": "count", "loop_count": 4, '), 'a', 'steps', 99, L)
 			expect(counted.ok && counted.value.plays).toBe(4)
-			const infinite = buildAnimation(wrap('"loop": "infinite", '), 'a', 'steps', 99)
+			const infinite = buildAnimation(wrap('"loop": "infinite", '), 'a', 'steps', 99, L)
 			expect(infinite.ok && infinite.value.plays).toBe(Infinity)
-			const none = buildAnimation(wrap('"loop": "none", '), 'a', 'steps', 99)
+			const none = buildAnimation(wrap('"loop": "none", '), 'a', 'steps', 99, L)
 			expect(none.ok && none.value.plays).toBe(1)
 		})
 
 		it('plays a plain array once', () => {
-			const result = buildAnimation(steps, 'a', 'steps', 99)
+			const result = buildAnimation(steps, 'a', 'steps', 99, L)
 			expect(result.ok && result.value.plays).toBe(1)
 		})
 
 		it('still requires a wait time to loop', () => {
 			expectError(
-				buildAnimation('{"loop": "infinite", "steps": [{"v": {"1": 1}, "f": 100}]}', '', 'steps', 0),
+				buildAnimation('{"loop": "infinite", "steps": [{"v": {"1": 1}, "f": 100}]}', '', 'steps', 0, L),
 				/wait time/,
 			)
 		})
@@ -180,19 +231,19 @@ describe('buildAnimation', () => {
 
 	it('uses the name from the steps when the action gives none', () => {
 		const text = `{"name": "win_red", "steps": ${steps}}`
-		const fromSteps = buildAnimation(text, '', 'steps', 0)
+		const fromSteps = buildAnimation(text, '', 'steps', 0, L)
 		expect(fromSteps.ok && fromSteps.value.name).toBe('win_red')
-		const fromAction = buildAnimation(text, 'mine', 'steps', 0)
+		const fromAction = buildAnimation(text, 'mine', 'steps', 0, L)
 		expect(fromAction.ok && fromAction.value.name).toBe('mine')
-		const plain = buildAnimation(steps, '', 'steps', 0)
+		const plain = buildAnimation(steps, '', 'steps', 0, L)
 		expect(plain.ok && plain.value.name).toBe('')
 	})
 
 	it('lets a loop chosen in the action override the loop in the steps', () => {
 		const text = `{"loop": "count", "loop_count": 4, "steps": ${steps}}`
-		const none = buildAnimation(text, '', 'none', 0)
+		const none = buildAnimation(text, '', 'none', 0, L)
 		expect(none.ok && none.value.plays).toBe(1)
-		const infinite = buildAnimation(text, '', 'infinite', 0)
+		const infinite = buildAnimation(text, '', 'infinite', 0, L)
 		expect(infinite.ok && infinite.value.plays).toBe(Infinity)
 	})
 })
@@ -202,14 +253,26 @@ describe('parseChannelValues', () => {
 		expect(parseChannelValues('{"1": 255, "20": 0}')).toEqual({
 			ok: true,
 			value: [
-				[0, 255],
-				[19, 0],
+				[ch(0), 255],
+				[ch(19), 0],
 			],
 		})
 	})
 
 	it('treats an empty string as no channels', () => {
 		expect(parseChannelValues('')).toEqual({ ok: true, value: [] })
+	})
+
+	it('parses channels with their universe, which resolve against the layout', () => {
+		const parsed = parseChannelValues('{"1/2": 9, "3": 8}')
+		expect(parsed.ok && resolveValues(parsed.value, new UniverseLayout([0, 1]))).toEqual({
+			ok: true,
+			value: [
+				[2, 8],
+				[513, 9],
+			],
+		})
+		expectError(parsed.ok ? resolveValues(parsed.value, L) : parsed, /Universe 1 is not one/)
 	})
 
 	it('rejects invalid input', () => {

@@ -2,11 +2,12 @@ import type { CompanionFeedbackDefinitions } from '@companion-module/base'
 import type ModuleInstance from './main.js'
 import { MAX_CHANNEL } from './constants.js'
 import { toDmxValue } from './artnet.js'
+import { universeField, universeOption } from './actions.js'
 
 export type FeedbacksSchema = {
 	channel_value: {
 		type: 'value'
-		options: { channel: number }
+		options: { universe: number; channel: number }
 	}
 	anim_playing: {
 		type: 'boolean'
@@ -22,6 +23,7 @@ export function GetFeedbackDefinitions(self: ModuleInstance): CompanionFeedbackD
 				'The value currently being sent for a channel. Store this in a local variable to show it on a button',
 			type: 'value',
 			options: [
+				universeField,
 				{
 					type: 'number',
 					label: `Channel (Range 1-${MAX_CHANNEL})`,
@@ -34,7 +36,8 @@ export function GetFeedbackDefinitions(self: ModuleInstance): CompanionFeedbackD
 				},
 			],
 			callback: (feedback) => {
-				const value = self.data[feedback.options.channel - 1]
+				const index = self.layout.index(universeOption(self, feedback.options.universe), feedback.options.channel - 1)
+				const value = index === undefined ? undefined : self.data[index]
 				// Report the value as it is sent
 				return value === undefined ? null : toDmxValue(value)
 			},

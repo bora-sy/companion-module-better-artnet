@@ -43,13 +43,12 @@ describe('ArtNetClient with several targets', () => {
 		const statuses: Array<[string | null, Error | null]> = []
 		const client = new ArtNetClient(
 			['127.0.0.1', '127.0.0.2', '127.0.0.1'],
-			3,
 			(host, err) => statuses.push([host, err]),
 			receiver.port,
 		)
 		cleanup.push(() => client.close())
 
-		client.send([1, 2, 3, 4])
+		client.send(3, [1, 2, 3, 4])
 		await expect.poll(() => receiver.packets.length).toBe(2)
 
 		const [a, b] = receiver.packets
@@ -59,5 +58,21 @@ describe('ArtNetClient with several targets', () => {
 		await expect.poll(() => statuses.length).toBe(2)
 		expect(statuses.map(([host]) => host).sort()).toEqual(['127.0.0.1', '127.0.0.2'])
 		expect(statuses.every(([, err]) => err === null)).toBe(true)
+	})
+})
+
+describe('ArtNetClient with several universes', () => {
+	it('writes the universe of each packet, with a sequence for each universe', () => {
+		const client = new ArtNetClient([])
+		try {
+			const a1 = client.buildDmxPacket(0, [1])
+			const b1 = client.buildDmxPacket(0x1234, [2])
+			const a2 = client.buildDmxPacket(0, [3])
+			expect([a1.readUInt16LE(14), b1.readUInt16LE(14), a2.readUInt16LE(14)]).toEqual([0, 0x1234, 0])
+			expect([a1[12], b1[12], a2[12]]).toEqual([1, 1, 2])
+			expect([a1[18], b1[18], a2[18]]).toEqual([1, 2, 3])
+		} finally {
+			client.close()
+		}
 	})
 })

@@ -7,7 +7,8 @@ import { GetActionDefinitions, type ActionsSchema } from './actions.js'
 import { GetConfigFields, type ModuleConfig } from './config.js'
 import { GetFeedbackDefinitions, type FeedbacksSchema } from './feedbacks.js'
 import { GetStateVariables, GetVariableDefinitions, type VariablesSchema } from './variables.js'
-import { parseChannelValues } from './animation.js'
+import { parseChannelValues, resolveValues } from './animation.js'
+import { parseUniverseList, UniverseLayout } from './universes.js'
 
 export type ModuleSchema = {
 	config: ModuleConfig
@@ -22,7 +23,10 @@ export { UpgradeScripts }
 export default class ModuleInstance extends InstanceBase<ModuleSchema> {
 	config!: ModuleConfig // Setup in init()
 
-	readonly data: number[] = new Array<number>(MAX_CHANNEL).fill(0)
+	/** The universes that are sent, and where each one is in the channel data */
+	layout = new UniverseLayout([0])
+	/** The channel data of every universe, one after the other. See layout */
+	readonly data: number[] = new Array<number>(this.layout.size).fill(0)
 	engine!: Engine // Setup in init()
 
 	#client: ArtNetClient | undefined
@@ -64,13 +68,36 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> {
 		return this.config.timer_slow || TIMER_SLOW_DEFAULT
 	}
 
+	/**
+	 * Change the universes that are sent. Running fades stop, and each universe that is still sent keeps its values
+	 */
+	#setLayout(layout: UniverseLayout): void {
+		if (layout.equals(this.layout)) return
+
+		this.engine.freeze()
+		const next = UniverseLayout.remap(this.data, this.layout, layout)
+		// Change the array in place, as the engine holds it
+		this.data.length = next.length
+		for (let i = 0; i < next.length; i++) this.data[i] = next[i]
+		this.layout = layout
+		this.checkFeedbacks('channel_value')
+	}
+
 	async configUpdated(config: ModuleConfig): Promise<void> {
 		this.config = config
 
 		this.engine.setTiming(this.#tickMs(), this.#keepaliveMs())
 
+		const warnings: string[] = []
+
+		const universes = parseUniverseList(String(this.config.universes ?? '0'))
+		if (universes.invalid.length) warnings.push(`Ignored, not a universe: ${universes.invalid.join(', ')}`)
+		const badUniverses = universes.universes.length === 0
+		this.#setLayout(new UniverseLayout(badUniverses ? [0] : universes.universes))
+
 		// Report a bad panic state now, rather than only when it is needed
-		const panic = parseChannelValues(this.config.panic_state ?? '')
+		const parsedPanic = parseChannelValues(this.config.panic_state ?? '')
+		const panic = parsedPanic.ok ? resolveValues(parsedPanic.value, this.layout) : parsedPanic
 		if (!panic.ok) this.reportError(`Invalid panic state in the connection config: ${panic.error}`)
 
 		// Close current client
@@ -79,10 +106,13 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> {
 			this.#client = undefined
 		}
 
-		if (this.config.host) {
+		if (badUniverses) {
+			this.updateStatus(InstanceStatus.BadConfig, 'No valid universe')
+		} else if (this.config.host) {
 			const extra = parseHostList(this.config.extra_hosts ?? '')
 			const hosts = [this.config.host, ...extra.hosts]
-			const warning = extra.invalid.length ? `Ignored, not an IP address: ${extra.invalid.join(', ')}` : null
+			if (extra.invalid.length) warnings.push(`Ignored, not an IP address: ${extra.invalid.join(', ')}`)
+			const warning = warnings.length ? warnings.join('; ') : null
 			if (warning) this.log('warn', warning)
 
 			// The current error of each target (or of the socket), so that a failing target is
@@ -99,7 +129,7 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> {
 				}
 			}
 
-			this.#client = new ArtNetClient(hosts, this.config.universe || 0, (host, err) => {
+			this.#client = new ArtNetClient(hosts, (host, err) => {
 				const key = host ?? 'socket'
 				if (err) {
 					// Avoid flooding the log with the same error on every send
@@ -143,10 +173,14 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> {
 		this.setVariableValues({ last_error: '' })
 	}
 
+	/** Send every universe */
 	doSend(): void {
-		if (this.#client) {
-			this.#client.send(this.data)
-		}
+		const client = this.#client
+		if (!client) return
+		this.layout.universes.forEach((universe, slot) => {
+			const start = slot * MAX_CHANNEL
+			client.send(universe, this.data.slice(start, start + MAX_CHANNEL))
+		})
 	}
 
 	// Return config fields for web config

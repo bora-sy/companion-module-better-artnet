@@ -1,11 +1,13 @@
 import { Regex, type SomeCompanionConfigField } from '@companion-module/base'
 import { MAX_UNIVERSE, TIMER_SLOW_DEFAULT, TIMER_FAST_DEFAULT } from './constants.js'
+import { MAX_UNIVERSES } from './universes.js'
 
 export type ModuleConfig = {
 	host: string
 	/** More receivers that get the same packets, separated by commas */
 	extra_hosts?: string
-	universe: number
+	/** The universes to send, eg "0, 1". The first one is the default universe */
+	universes: string
 	timer_slow: number
 	timer_fast: number
 	panic_state: string
@@ -19,7 +21,7 @@ export function GetConfigFields(): SomeCompanionConfigField[] {
 			width: 12,
 			label: 'Information',
 			value:
-				'This module will transmit ArtNet packets to the ip and universe you specify below. If you need more universes, add multiple artnet instances. The Receiver IP can be the address of a single node (unicast, recommended), or a broadcast address such as 2.255.255.255, 10.255.255.255 or your subnet broadcast address (eg 192.168.1.255).',
+				'This module will transmit ArtNet packets to the ip and universes you specify below. The Receiver IP can be the address of a single node (unicast, recommended), or a broadcast address such as 2.255.255.255, 10.255.255.255 or your subnet broadcast address (eg 192.168.1.255).',
 		},
 		{
 			type: 'textinput',
@@ -30,14 +32,14 @@ export function GetConfigFields(): SomeCompanionConfigField[] {
 			regex: Regex.IP,
 		},
 		{
-			type: 'number',
-			id: 'universe',
-			label: `Universe number (0-${MAX_UNIVERSE})`,
+			type: 'textinput',
+			id: 'universes',
+			label: `Universes (0-${MAX_UNIVERSE})`,
+			tooltip: `The universes to send, separated by commas, up to ${MAX_UNIVERSES}. Every universe is sent to every IP address; a node only outputs its own universes`,
+			description:
+				'eg 0, 1 for two universes. The first one is the default universe: channels written without a universe, such as "5" rather than "1/5", are in it',
 			width: 6,
-			default: 0,
-			min: 0,
-			max: MAX_UNIVERSE,
-			step: 1,
+			default: '0',
 		},
 		{
 			type: 'textinput',
